@@ -367,6 +367,7 @@ class MainActivity : Activity() {
 
     private fun renderLeft(resetToTop: Boolean = false) {
         if (showingRight || !::leftRows.isInitialized) return
+        leftRows.gravity = android.view.Gravity.BOTTOM
         val y = leftScroll.scrollY
         val visible = items.asSequence().distinctBy { it.key }
             .filter { filter == null || it.initial == filter }
@@ -415,6 +416,7 @@ class MainActivity : Activity() {
 
     private fun renderRight(resetToTop: Boolean = false) {
         if (!showingRight || !::rightRows.isInitialized) return
+        rightRows.gravity = android.view.Gravity.TOP
         val y = rightScroll.scrollY
         rightRows.removeAllViews()
         val visible = items.filter { it.key in launched && !it.disabled }
