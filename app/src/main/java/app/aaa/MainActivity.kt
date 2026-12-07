@@ -366,7 +366,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderLeft(resetToTop: Boolean = false) {
-        if (!::leftRows.isInitialized) return
+        if (showingRight || !::leftRows.isInitialized) return
         val y = leftScroll.scrollY
         val visible = items.asSequence().distinctBy { it.key }
             .filter { filter == null || it.initial == filter }
@@ -414,7 +414,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderRight(resetToTop: Boolean = false) {
-        if (!::rightRows.isInitialized) return
+        if (!showingRight || !::rightRows.isInitialized) return
         val y = rightScroll.scrollY
         rightRows.removeAllViews()
         val visible = items.filter { it.key in launched && !it.disabled }
@@ -581,6 +581,8 @@ class MainActivity : Activity() {
         if (refreshing) return
         refreshing = true
         refreshButton.alpha = 0.5f
+        showingRight = false
+        toggleColumnButton.text = "下列"
         filter = null
         if (::lettersBar.isInitialized) lettersBar.childrenTextColor(null)
         // Render the already-loaded list immediately, just like a letter-filter tap.
