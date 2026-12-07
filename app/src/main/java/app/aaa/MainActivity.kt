@@ -65,6 +65,7 @@ class MainActivity : Activity() {
     private val white = LinkedHashSet<String>()
     private var filter: Char? = null
     private var refreshing = false
+    private var showingRight = false
     private lateinit var root: FrameLayout
     private lateinit var leftScroll: ScrollView
     private lateinit var rightScroll: ScrollView
@@ -75,6 +76,7 @@ class MainActivity : Activity() {
     private lateinit var refreshButton: TextView
     private lateinit var lettersBar: LinearLayout
     private lateinit var bulkDisableButton: TextView
+    private lateinit var toggleColumnButton: TextView
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
     private fun text(value: String, size: Float, color: Int = WHITE): TextView =
@@ -263,52 +265,72 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(BLACK)
         }
-        // Keep the status-bar inset, then put both global actions within thumb reach.
+        // Keep status-bar inset; the app grid owns all remaining space above
+        // the fixed 26-key keyboard and its three action cells.
         content.addView(View(this), LinearLayout.LayoutParams(-1, dp(48)))
-        val toolbar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(BLACK)
-        }
-        refreshButton = text("刷新", 15f).apply { setOnClickListener { refresh() } }
-        bulkDisableButton = text("停用", 15f).apply { setOnClickListener { bulkDisable() } }
-        toolbar.addView(refreshButton, LinearLayout.LayoutParams(0, dp(44), 1f))
-        toolbar.addView(bulkDisableButton, LinearLayout.LayoutParams(0, dp(44), 1f))
-        content.addView(toolbar, LinearLayout.LayoutParams(-1, dp(44)))
 
         leftScroll = makeAppScroll()
         leftRows = leftScroll.getChildAt(0) as LinearLayout
-        // When the list is shorter than the viewport, pin its first items to
-        // the bottom edge nearest the right thumb instead of leaving them at top.
         leftRows.gravity = android.view.Gravity.BOTTOM
-        content.addView(leftScroll, LinearLayout.LayoutParams(-1, 0, 3f))
+        rightScroll = leftScroll
+        rightRows = leftRows
+        content.addView(leftScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        val letters = LinearLayout(this).apply {
+        val keyboard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
             setBackgroundColor(BLACK)
         }
-        lettersBar = letters
-        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        for (rowIndex in 0..1) {
-            val letterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (columnIndex in 0..12) {
-                val index = rowIndex * 13 + columnIndex
-                val ch = alphabet[index]
-                val letter = text(ch.toString(), 12f, GREY)
-                letter.setOnClickListener {
+        lettersBar = keyboard
+        val keyRows = listOf("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM")
+        keyRows.forEachIndexed { rowIndex, chars ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER
+            }
+            if (rowIndex == 1) row.setPadding(dp(12), 0, dp(12), 0)
+            if (rowIndex == 2) row.setPadding(dp(42), 0, dp(42), 0)
+            chars.forEach { ch ->
+                val key = text(ch.toString(), 17f, GREY)
+                key.setOnClickListener {
                     filter = ch
+                    showingRight = false
                     renderLeft(resetToTop = true)
                     lettersBar.childrenTextColor(filter)
+                    toggleColumnButton.text = "下列"
                 }
-                letterRow.addView(letter, LinearLayout.LayoutParams(0, -1, 1f))
+                row.addView(key, LinearLayout.LayoutParams(0, -1, 1f))
             }
-            letters.addView(letterRow, LinearLayout.LayoutParams(-1, 0, 1f))
+            keyboard.addView(row, LinearLayout.LayoutParams(-1, 0, 1f))
         }
-        content.addView(letters, LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(keyboard, LinearLayout.LayoutParams(-1, dp(132)))
 
-        rightScroll = makeAppScroll()
-        rightRows = rightScroll.getChildAt(0) as LinearLayout
-        content.addView(rightScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(BLACK)
+        }
+        refreshButton = text("刷新", 15f).apply { setOnClickListener { refresh() } }
+        toggleColumnButton = text("下列", 15f).apply {
+            setOnClickListener {
+                showingRight = !showingRight
+                if (showingRight) {
+                    filter = null
+                    lettersBar.childrenTextColor(null)
+                    text = "上列"
+                    renderRight(resetToTop = true)
+                } else {
+                    text = "下列"
+                    renderLeft(resetToTop = true)
+                }
+            }
+        }
+        bulkDisableButton = text("停用", 15f).apply { setOnClickListener { bulkDisable() } }
+        actions.addView(refreshButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        actions.addView(toggleColumnButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        actions.addView(bulkDisableButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        content.addView(actions, LinearLayout.LayoutParams(-1, dp(48)))
+        // Leave room for the transparent Android navigation area.
+        content.addView(View(this), LinearLayout.LayoutParams(-1, dp(24)))
 
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
