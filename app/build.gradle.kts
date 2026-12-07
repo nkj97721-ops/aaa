@@ -7,11 +7,11 @@ android {
     namespace = "app.aaa"
     compileSdk = 35
     defaultConfig {
-        applicationId = "app.c11181219"
+        applicationId = "app.c12072035"
         minSdk = 29
         targetSdk = 35
-        versionCode = 11181219
-        versionName = "2026.11.18.1219"
+        versionCode = 12072035
+        versionName = "2026.12.07.2035"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
