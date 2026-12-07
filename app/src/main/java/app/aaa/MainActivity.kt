@@ -16,10 +16,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
-import android.view.GestureDetector
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -61,21 +58,14 @@ class MainActivity : Activity() {
     private val tr by lazy { android.icu.text.Transliterator.getInstance("Han-Latin; Latin-ASCII") }
     private val prefs by lazy { getSharedPreferences("p", Context.MODE_PRIVATE) }
     private val items = ArrayList<Item>()
-    private val launched = LinkedHashMap<String, Long>()
-    private val white = LinkedHashSet<String>()
     private var filter: Char? = null
     private var refreshing = false
     private lateinit var root: FrameLayout
     private lateinit var leftScroll: ScrollView
-    private lateinit var rightScroll: ScrollView
     private lateinit var leftRows: LinearLayout
-    private lateinit var rightRows: LinearLayout
     private lateinit var leftColumn: LinearLayout
-    private lateinit var rightColumn: LinearLayout
     private lateinit var refreshButton: TextView
     private lateinit var lettersBar: LinearLayout
-    private lateinit var bulkDisableButton: TextView
-    private var rowHeight = 48
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
     private fun text(value: String, size: Float, color: Int = WHITE): TextView =
@@ -120,10 +110,6 @@ class MainActivity : Activity() {
         drawable.setBounds(0, 0, 96, 96)
         drawable.draw(canvas)
         return bitmap
-    }
-
-    private fun saveLaunched() {
-        prefs.edit().putStringSet("launched", LinkedHashSet(launched.keys)).apply()
     }
 
     private fun loadCachedItems(): List<Item> {
@@ -243,24 +229,15 @@ class MainActivity : Activity() {
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        white.addAll(prefs.getStringSet("white", emptySet())!!.map { key ->
-            if (':' in key) key else "$key:0"
-        })
-        launched.putAll(prefs.getStringSet("launched", emptySet())!!.associateWith { System.currentTimeMillis() })
+        // Load the saved app order before the first screen is rendered.
+        // This avoids an empty first frame followed by an asynchronous list swap.
+        items.clear()
+        items.addAll(loadCachedItems())
         buildScreen()
         root.post {
-            rowHeight = (root.height - dp(48) - dp(56)).coerceAtLeast(dp(15)) / 15
             renderLists()
         }
-        // Startup is cache-only: no permission checks, prompts, or package scan.
-        worker.execute {
-            val cached = loadCachedItems()
-            runOnUiThread {
-                if (items.isEmpty() && cached.isNotEmpty()) {
-                    items.clear(); items.addAll(cached); renderLists()
-                }
-            }
-        }
+        // Startup remains cache-only: no permission checks, prompts, or package scan.
     }
 
     private fun buildScreen() {
@@ -269,189 +246,225 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(BLACK)
         }
+        // Keep status-bar inset; the app grid owns all remaining space above
+        // the fixed 26-key keyboard and its three action cells.
         content.addView(View(this), LinearLayout.LayoutParams(-1, dp(48)))
-        val columns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        leftColumn = makeAppColumn(true)
-        rightColumn = makeAppColumn(false)
-        columns.addView(leftColumn, LinearLayout.LayoutParams(0, -1, 1f))
-        columns.addView(rightColumn, LinearLayout.LayoutParams(0, -1, 1f))
-        content.addView(columns, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(content, FrameLayout.LayoutParams(-1, -1))
 
-        val letters = LinearLayout(this).apply {
+        leftScroll = makeAppScroll()
+        leftRows = leftScroll.getChildAt(0) as LinearLayout
+        leftRows.gravity = android.view.Gravity.BOTTOM
+        content.addView(leftScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val keyboard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
+            setBackgroundColor(BLACK)
         }
-        lettersBar = letters
-        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ").forEach { ch ->
-            val letter = text(ch.toString(), 11f, GREY)
-            letters.addView(letter, LinearLayout.LayoutParams(-1, 0, 1f))
-            letter.setOnClickListener {
-                filter = ch
-                renderLeft()
-                lettersBar.childrenTextColor(filter)
+        lettersBar = keyboard
+        val keyRows = listOf("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM")
+        keyRows.forEachIndexed { rowIndex, chars ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER
             }
+            if (rowIndex == 1) row.setPadding(dp(12), 0, dp(12), 0)
+            if (rowIndex == 2) row.setPadding(dp(42), 0, dp(42), 0)
+            chars.forEach { ch ->
+                val key = text(ch.toString(), 17f, GREY)
+                key.setOnClickListener {
+                    filter = ch
+                    renderLeft(resetToTop = true)
+                    lettersBar.childrenTextColor(filter)
+                }
+                row.addView(key, LinearLayout.LayoutParams(0, -1, 1f))
+            }
+            keyboard.addView(row, LinearLayout.LayoutParams(-1, 0, 1f))
         }
-        root.addView(letters, FrameLayout.LayoutParams(dp(40), -1, android.view.Gravity.CENTER).apply {
-            topMargin = dp(48); bottomMargin = dp(8)
-        })
+        content.addView(keyboard, LinearLayout.LayoutParams(-1, dp(132)))
 
-        refreshButton = text("刷新", 16f).apply {
-            setOnClickListener { refresh() }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(BLACK)
         }
-        bulkDisableButton = text("停用", 16f).apply {
-            setOnClickListener { bulkDisable() }
-        }
-        root.addView(refreshButton, FrameLayout.LayoutParams(0, dp(56), android.view.Gravity.BOTTOM or android.view.Gravity.START).apply {
-            width = resources.displayMetrics.widthPixels / 2 - dp(20)
-            marginEnd = dp(20)
-        })
-        root.addView(bulkDisableButton, FrameLayout.LayoutParams(0, dp(56), android.view.Gravity.BOTTOM or android.view.Gravity.END).apply {
-            width = resources.displayMetrics.widthPixels / 2 - dp(20)
-            marginStart = dp(20)
-        })
+        refreshButton = text("刷新", 15f).apply { setOnClickListener { refresh() } }
+        actions.addView(refreshButton, LinearLayout.LayoutParams(-1, dp(48)))
+        content.addView(actions, LinearLayout.LayoutParams(-1, dp(48)))
+        // Leave room for the transparent Android navigation area.
+        content.addView(View(this), LinearLayout.LayoutParams(-1, dp(24)))
+
+        root.addView(content, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
+    }
+
+    private fun makeAppScroll(): ScrollView {
+        val rows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.TOP
+            setBackgroundColor(BLACK)
+        }
+        return ScrollView(this).apply {
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+            setBackgroundColor(BLACK)
+            addView(rows, FrameLayout.LayoutParams(-1, -2))
+        }
     }
 
     private fun LinearLayout.childrenTextColor(selected: Char?) {
         for (i in 0 until childCount) {
-            val child = getChildAt(i) as? TextView ?: continue
-            child.setTextColor(if (child.text.firstOrNull() == selected) WHITE else GREY)
+            val row = getChildAt(i) as? LinearLayout ?: continue
+            for (j in 0 until row.childCount) {
+                val child = row.getChildAt(j) as? TextView ?: continue
+                child.setTextColor(if (child.text.firstOrNull() == selected) WHITE else GREY)
+            }
         }
-    }
-
-    private fun makeAppColumn(left: Boolean): LinearLayout {
-        val scroll = ScrollView(this).apply {
-            isFillViewport = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            setBackgroundColor(BLACK)
-        }
-        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(rows, FrameLayout.LayoutParams(-1, -2))
-        if (left) {
-            leftScroll = scroll; leftRows = rows
-        } else {
-            rightScroll = scroll; rightRows = rows
-        }
-        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        column.setPadding(if (left) 0 else dp(20), 0, if (left) dp(20) else 0, 0)
-        return column
     }
 
     private fun renderLists() {
-        renderLeft()
-        renderRight()
+        renderLeft(resetToTop = true)
     }
 
-    private fun renderLeft() {
+    private fun renderLeft(resetToTop: Boolean = false) {
         if (!::leftRows.isInitialized) return
+        leftRows.gravity = android.view.Gravity.BOTTOM
         val y = leftScroll.scrollY
-        leftRows.removeAllViews()
-        items.asSequence().distinctBy { it.key }
+        val visible = items.asSequence().distinctBy { it.key }
             .filter { filter == null || it.initial == filter }
-            .forEach { item -> leftRows.addView(makeItemRow(item)) }
-        leftRows.addView(View(this), LinearLayout.LayoutParams(1, dp(56)))
-        leftScroll.post { leftScroll.scrollTo(0, y) }
+            .toList()
+
+        // Build the complete next frame off-screen, then swap children in one
+        // layout transaction. This avoids showing an empty grid during Refresh.
+        val nextRows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.BOTTOM
+            setBackgroundColor(BLACK)
+        }
+        renderAppGrid(nextRows, visible, 4, thumbOrigin = true)
+        leftRows.suppressLayout(true)
+        try {
+            leftRows.removeAllViews()
+            while (nextRows.childCount > 0) {
+                val child = nextRows.getChildAt(0)
+                val params = child.layoutParams
+                nextRows.removeViewAt(0)
+                leftRows.addView(child, params)
+            }
+        } finally {
+            leftRows.suppressLayout(false)
+        }
+        // Apply the final scroll position after the new child tree has been
+        // measured and laid out, but before Android draws that frame.
+        val observer = leftScroll.viewTreeObserver
+        observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (leftScroll.viewTreeObserver.isAlive) {
+                    leftScroll.viewTreeObserver.removeOnPreDrawListener(this)
+                }
+                val targetY = if (resetToTop) {
+                    (leftRows.height - leftScroll.height).coerceAtLeast(0)
+                } else {
+                    y.coerceAtMost((leftRows.height - leftScroll.height).coerceAtLeast(0))
+                }
+                leftScroll.scrollTo(0, targetY)
+                return true
+            }
+        })
+        leftRows.requestLayout()
+        leftScroll.requestLayout()
     }
 
-    private fun renderRight() {
-        if (!::rightRows.isInitialized) return
-        val y = rightScroll.scrollY
-        rightRows.removeAllViews()
-        items.filter { it.key in launched && !it.disabled }
-            .forEach { item -> rightRows.addView(makeItemRow(item)) }
-        rightRows.addView(View(this), LinearLayout.LayoutParams(1, dp(56)))
-        rightScroll.post { rightScroll.scrollTo(0, y) }
+    private fun renderAppGrid(
+        container: LinearLayout,
+        source: List<Item>,
+        columns: Int,
+        thumbOrigin: Boolean = false,
+    ) {
+        // For the upper app area, the first item starts at bottom-right.
+        // Fill each row right-to-left, then continue on the row above.
+        val groups = source.chunked(columns)
+        val orderedGroups = if (thumbOrigin) groups.asReversed() else groups
+        orderedGroups.forEach { group ->
+            val orderedItems = if (thumbOrigin) group.asReversed() else group
+            val gridRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = if (thumbOrigin) android.view.Gravity.END else android.view.Gravity.START
+            }
+            if (thumbOrigin) {
+                repeat(columns - group.size) {
+                    gridRow.addView(View(this), LinearLayout.LayoutParams(0, dp(78), 1f))
+                }
+            }
+            orderedItems.forEach { item ->
+                gridRow.addView(makeItemRow(item), LinearLayout.LayoutParams(0, dp(78), 1f))
+            }
+            if (!thumbOrigin) {
+                repeat(columns - group.size) {
+                    gridRow.addView(View(this), LinearLayout.LayoutParams(0, dp(78), 1f))
+                }
+            }
+            container.addView(gridRow, LinearLayout.LayoutParams(-1, dp(78)))
+        }
+        container.addView(View(this), LinearLayout.LayoutParams(1, dp(12)))
     }
 
     private fun makeItemRow(item: Item): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
             alpha = if (item.disabled) 0.3f else 1f
-            setPadding(dp(1), 0, dp(1), 0)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
         }
-        val star = text(if (item.key in white) "☆" else "", 14f)
-        row.addView(star, LinearLayout.LayoutParams(dp(16), -2))
         val iconFrame = FrameLayout(this)
         val icon = ImageView(this).apply {
             setImageBitmap(item.icon)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        iconFrame.addView(icon, FrameLayout.LayoutParams(dp(42), dp(42)))
+        iconFrame.addView(icon, FrameLayout.LayoutParams(dp(42), dp(42), android.view.Gravity.CENTER))
         if (item.user != 0) {
-            val badge = text(item.user.toString(), 8f, BLACK).apply { setBackgroundColor(0xFF00FF00.toInt()) }
+            val badge = text(item.user.toString(), 8f, BLACK).apply {
+                setBackgroundColor(0xFF00FF00.toInt())
+                setPadding(dp(2), 0, dp(2), 0)
+            }
             iconFrame.addView(badge, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.END))
         }
-        row.addView(iconFrame, LinearLayout.LayoutParams(dp(42), dp(42)))
-        row.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
-        val label = text(item.label, 14f).apply {
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            maxLines = 1
+        tile.addView(iconFrame, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val label = text(item.label, 10f).apply {
+            maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
         }
-        row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
-        row.layoutParams = LinearLayout.LayoutParams(-1, rowHeight.coerceAtLeast(dp(36)))
+        tile.addView(label, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        var gestureConsumed = false
-        var touchStartX = 0f
-        var touchStartY = 0f
+        var longPressed = false
+        var downX = 0f
+        var downY = 0f
         val longPress = Runnable {
-            if (!gestureConsumed) {
-                gestureConsumed = true
-                onItemLongPress(item)
-            }
+            longPressed = true
+            onItemLongPress(item)
         }
-        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent) = true
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
-                if (!gestureConsumed) onItemClick(item)
-                return true
-            }
-            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
-                if (e1 != null && kotlin.math.abs(e2.x - e1.x) > ViewConfiguration.get(this@MainActivity).scaledTouchSlop &&
-                    kotlin.math.abs(e2.x - e1.x) > kotlin.math.abs(e2.y - e1.y)) {
-                    if (!gestureConsumed) {
-                        gestureConsumed = true
-                        row.parent?.requestDisallowInterceptTouchEvent(true)
-                        toggleWhite(item, star)
-                    }
-                    return true
-                }
-                return false
-            }
-        }).apply { setIsLongpressEnabled(false) }
-        row.setOnTouchListener { _, event ->
+        tile.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    gestureConsumed = false
-                    touchStartX = event.x
-                    touchStartY = event.y
+                    longPressed = false
+                    downX = event.x
+                    downY = event.y
                     handler.postDelayed(longPress, 300L)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val slop = ViewConfiguration.get(this@MainActivity).scaledTouchSlop
-                    if (kotlin.math.abs(event.x - touchStartX) > slop ||
-                        kotlin.math.abs(event.y - touchStartY) > slop) handler.removeCallbacks(longPress)
+                    if (kotlin.math.abs(event.x - downX) > slop || kotlin.math.abs(event.y - downY) > slop) {
+                        handler.removeCallbacks(longPress)
+                    }
                 }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longPress)
+                    if (!longPressed) onItemClick(item)
+                }
+                MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longPress)
             }
-            val handled = detector.onTouchEvent(event)
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                handler.removeCallbacks(longPress)
-                row.parent?.requestDisallowInterceptTouchEvent(false)
-                gestureConsumed = false
-            }
-            handled
+            true
         }
-        return row
-    }
-
-    private fun toggleWhite(item: Item, star: TextView? = null) {
-        if (!white.add(item.key)) white.remove(item.key)
-        prefs.edit().putStringSet("white", white).apply()
-        star?.text = if (item.key in white) "☆" else ""
-        star?.invalidate()
+        return tile
     }
 
     private fun onItemClick(item: Item) {
@@ -461,10 +474,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 val index = items.indexOfFirst { it.key == item.key }
                 if (index >= 0) items[index] = items[index].copy(disabled = disabled)
-                if (success) {
-                    launched[item.key] = System.currentTimeMillis()
-                    saveLaunched()
-                } else Toast.makeText(this, "启动失败：${item.label}", Toast.LENGTH_SHORT).show()
+                if (!success) Toast.makeText(this, "启动失败：${item.label}", Toast.LENGTH_SHORT).show()
                 renderLists()
             }
         }
@@ -477,8 +487,6 @@ class MainActivity : Activity() {
             runOnUiThread {
                 val index = items.indexOfFirst { it.key == item.key }
                 if (index >= 0) items[index] = items[index].copy(disabled = disabled)
-                launched.remove(item.key)
-                saveLaunched()
                 renderLists()
             }
         }
@@ -490,8 +498,9 @@ class MainActivity : Activity() {
         refreshButton.alpha = 0.5f
         filter = null
         if (::lettersBar.isInitialized) lettersBar.childrenTextColor(null)
-        // Keep the current list visible while permissions and package data refresh.
-        // The cached order is used as the baseline, but is not rendered as an intermediate state.
+        // Render the already-loaded list immediately, just like a letter-filter tap.
+        // Permission checks and the Shizuku package scan continue off the UI thread.
+        renderLeft(resetToTop = true)
         refreshAll()
     }
 
@@ -531,25 +540,6 @@ class MainActivity : Activity() {
     private fun finishRefresh() {
         refreshing = false
         refreshButton.alpha = 1f
-    }
-
-    private fun bulkDisable() {
-        val targets = items.filter { it.key in launched && it.key !in white && !it.disabled }
-        if (targets.isEmpty()) return
-        worker.execute {
-            targets.forEach { disableApp(it) }
-            val states = targets.associate { it.key to isPackageDisabled(it) }
-            runOnUiThread {
-                items.indices.forEach { i ->
-                    val state = states[items[i].key]
-                    if (state != null) items[i] = items[i].copy(disabled = state)
-                }
-                targets.forEach { launched.remove(it.key) }
-                saveLaunched()
-                renderRight()
-                renderLeft()
-            }
-        }
     }
 
     override fun onDestroy() {
